@@ -1,44 +1,49 @@
-name: CI
+name: CI and Publish
 
 on:
-  pull_request:
   push:
     branches: [main]
+    tags: ["v*"]
+  pull_request:
+
+permissions:
+  contents: read
+  packages: write
 
 jobs:
-  lint:
+  test:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.11"
+          python-version: "3.13"
+      - run: pip install -r requirements.txt -r requirements-dev.txt
+      - run: python -m pytest -q
 
-      - name: Install dev dependencies
-        run: |
-          python -m pip install --upgrade pip
-          pip install pre-commit
-
-      - name: Run pre-commit (all files)
-        run: pre-commit run --all-files --show-diff-on-failure
-
-      - name: Build Docker image
-        run: |
-          docker build -t agent-template-ci-test .
-
-      - name: Verify attribution files
-        run: |
-          echo "🔍 Verifying license attribution was generated..."
-          docker run --rm agent-template-ci-test test -f /app/licenses/README.md
-          docker run --rm agent-template-ci-test test -f /app/licenses/python/ATTRIBUTIONS.md
-          docker run --rm agent-template-ci-test test -f /app/licenses/ATTRIBUTION_CHECKSUMS.txt
-          echo "✅ Attribution files verified"
-
-      - name: Check attribution completeness
-        run: |
-          echo "📊 Attribution statistics:"
-          echo "Python packages: $(docker run --rm agent-template-ci-test wc -l < /app/licenses/python/THIRD_PARTY_REQUIREMENTS.txt)"
-          echo "Attribution entries: $(docker run --rm agent-template-ci-test grep -c '^## ' /app/licenses/python/ATTRIBUTIONS.md)"
-          echo "Debian packages: $(docker run --rm agent-template-ci-test wc -l < /app/licenses/debian/INSTALLED_PACKAGES.txt)"
-          echo "✅ Build and attribution system working correctly"
+  publish:
+    needs: test
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: v
+        run: echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          tags: ghcr.io/yashasp19/action-items-agent:${{ steps.v.outputs.version }}
+          build-args: |
+            VERSION=${{ steps.v.outputs.version }}
+            GIT_COMMIT=${{ github.sha }}
+            AGENT_NAME=action-items-agent
+            AGENT_DESCRIPTION=Extracts action items (task, owner, deadline) from meeting notes
+            AGENT_DEVELOPER=YashasP19
+            AGENT_PRIMARY_FUNCTION=process
+            SOURCE_URL=https://github.com/YashasP19/action-items-agent
